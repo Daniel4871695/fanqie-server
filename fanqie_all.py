@@ -49,6 +49,7 @@ import re              # 正文清洗、书籍页标题解析
 import ssl             # HTTPS 上下文
 import struct          # 签名里的 32 位打包（大端/小端）
 import sys             # argv、stdout
+import tempfile        # 容器里脚本目录不可写时退回临时目录
 import time            # 时间戳（x-khronos / x-ss-req-ticket 全靠它）
 import urllib.error    # HTTP 异常
 import urllib.request  # HTTP 请求（只用标准库，不依赖 requests）
@@ -1228,7 +1229,22 @@ def sign_post(path, pairs, now_millis, device_id, version_name, body, entropy=No
 #                       → 若首两字节 1f 8b 再 gunzip → HTML 转纯文本
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-PROFILE = os.environ.get("FANQIE_PROFILE") or os.path.join(HERE, "profile.json")
+
+
+def _writable_dir():
+    """选一个可写目录：优先脚本目录；容器里只读时退回系统临时目录。"""
+    try:
+        probe = os.path.join(HERE, ".write_test")
+        with open(probe, "w", encoding="utf-8") as fh:
+            fh.write("1")
+        os.remove(probe)
+        return HERE
+    except OSError:
+        return tempfile.gettempdir()
+
+
+WORK_DIR = _writable_dir()
+PROFILE = os.environ.get("FANQIE_PROFILE") or os.path.join(WORK_DIR, "profile.json")
 
 # 设为 True 可关闭请求日志（交互式界面用）
 QUIET = False
@@ -1708,7 +1724,7 @@ def do_register(p, timeout=20):
 #       · 失败指数退避冷却，累计 4 次失败即弃用
 #       · 可用设备不足时自动补注册
 
-POOL_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "devices.json")
+POOL_PATH = os.path.join(WORK_DIR, "devices.json")
 
 # 冷却策略：第 n 次失败冷却 30 * 2^(n-1) 秒，上限 30 分钟
 # （空包不代表设备被风控，30s 足够降温；60s 起步会让整个池子同步冷却）
@@ -1978,8 +1994,14 @@ class DevicePool:
 #       · jsonl 断点     每下完一章立刻 append，重跑按 item_id 跳过
 #       · build_txt       不管下载顺序如何，最终 TXT 一律按目录顺序重建
 
-STORE_DIR = os.path.join(HERE, "store")
-OUTPUT_DIR = r"D:\小说"      # 下载完成的 TXT 统一放这里（不存在会自动创建）
+STORE_DIR = os.path.join(WORK_DIR, "store")
+
+# Windows 本地跑时成品放 D:\小说；Linux 容器里没有 D 盘，退回临时目录
+# （云端接口本来就直接把正文返回给前端，不会真的落盘）
+if os.name == "nt":
+    OUTPUT_DIR = r"D:\小说"
+else:
+    OUTPUT_DIR = os.path.join(WORK_DIR, "output")
 
 
 def log(msg=""):
